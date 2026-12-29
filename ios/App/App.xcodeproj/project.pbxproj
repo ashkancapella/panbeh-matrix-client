@@ -23,6 +23,7 @@
 		50A7BE000000000000001006 /* CallAudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50A7BE000000000000000006 /* CallAudio.swift */; };
 		50A7BE000000000000001007 /* Support.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50A7BE000000000000000007 /* Support.swift */; };
 		50A7BE000000000000001010 /* Http.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50A7BE000000000000000016 /* Http.swift */; };
+		50A7BE000000000000001011 /* Check.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50A7BE000000000000000017 /* Check.swift */; };
 		50A7BE000000000000001008 /* InfoPlist.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 50A7BE000000000000000008 /* InfoPlist.xcstrings */; };
 		50A7BE000000000000001009 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 50A7BE000000000000000009 /* PrivacyInfo.xcprivacy */; };
 		50A7BE000000000000002001 /* ShareController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50A7BE000000000000000011 /* ShareController.swift */; };
@@ -75,6 +76,7 @@
 		50A7BE000000000000000006 /* CallAudio.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallAudio.swift; sourceTree = "<group>"; };
 		50A7BE000000000000000007 /* Support.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Support.swift; sourceTree = "<group>"; };
 		50A7BE000000000000000016 /* Http.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Http.swift; sourceTree = "<group>"; };
+		50A7BE000000000000000017 /* Check.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Check.swift; sourceTree = "<group>"; };
 		50A7BE000000000000000008 /* InfoPlist.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = InfoPlist.xcstrings; sourceTree = "<group>"; };
 		50A7BE000000000000000009 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		50A7BE000000000000000010 /* Share.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = Share.appex; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -138,6 +140,7 @@
 				50A7BE000000000000000006 /* CallAudio.swift */,
 				50A7BE000000000000000007 /* Support.swift */,
 				50A7BE000000000000000016 /* Http.swift */,
+				50A7BE000000000000000017 /* Check.swift */,
 				50A7BE000000000000000008 /* InfoPlist.xcstrings */,
 				50A7BE000000000000000009 /* PrivacyInfo.xcprivacy */,
 				504EC30E1FED79650016851F /* Assets.xcassets */,
@@ -280,6 +283,7 @@
 				50A7BE000000000000001006 /* CallAudio.swift in Sources */,
 				50A7BE000000000000001007 /* Support.swift in Sources */,
 				50A7BE000000000000001010 /* Http.swift in Sources */,
+				50A7BE000000000000001011 /* Check.swift in Sources */,
 				9582B6832FE993A70072D4E8 /* SceneDelegate.swift in Sources */,
 				50A7BE000000000000002003 /* Inbox.swift in Sources */,
 			);

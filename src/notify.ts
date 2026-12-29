@@ -1,6 +1,6 @@
 import { lang, rtl, t } from "./i18n.ts";
 import { ClientEvent, EventType, MatrixEventEvent, MsgType, PushRuleActionName, PushRuleKind, ReceiptType, RoomEvent, SyncState, type IRoomTimelineData, type MatrixEvent, type Room } from "matrix-js-sdk";
-import { avatarUrl, client, pastFirstSync } from "./matrix.ts";
+import { avatarUrl, client, pastFirstSync, syncNow } from "./matrix.ts";
 import { isGroupChat, previewText, senderMember, senderName, roomAvatarMxc } from "./ui/common.tsx";
 import { loadPrefs } from "./ui/Settings.tsx";
 import { isHeadless, isIOS, isNative, nativeCancel, nativeNotified, nativeNotify, nativeReadUpTo, nativeUnnotify, toDataUrl, type NotifyAction } from "./native.ts";
@@ -88,6 +88,7 @@ async function decide(room: Room, evs: MatrixEvent[]) {
 export function startNotifications() {
   shown = loadNotified(localStorage, client.getUserId()!);
   let batch = new Map<Room, MatrixEvent[]>();
+  const deciding = new Set<Promise<void>>();
   const onTimeline = (ev: MatrixEvent, room: Room | undefined, toStart: boolean | undefined, _removed: boolean, data: IRoomTimelineData) => {
     if (toStart || !data?.liveEvent || !room || !pastFirstSync() || ev.getSender() === client.getUserId() || client.isUserIgnored(ev.getSender()!)) return;
     batch.set(room, [...batch.get(room) ?? [], ev]);
@@ -96,7 +97,10 @@ export function startNotifications() {
   const onSync = () => {
     const b = batch;
     batch = new Map();
-    for (const [room, evs] of b) void decide(room, evs);
+    for (const [room, evs] of b) {
+      const d = decide(room, evs).catch(() => {}).finally(() => deciding.delete(d));
+      deciding.add(d);
+    }
   };
   // notifications stay until dealt with: clear a chat's once it's read, here or on another device. Its unread count can lag
   // (encrypted chats count on the client, which keeps a stale count), so the read point decides: what's up to it goes
@@ -123,6 +127,14 @@ export function startNotifications() {
   };
   const onLive = (state: SyncState, prev: SyncState | null) => { if (state === SyncState.Syncing && prev !== SyncState.Syncing) void tidy(); };
   if (isIOS) { client.on(ClientEvent.Sync, onLive); if (client.getSyncState() === SyncState.Syncing) void tidy(); }
+  // iOS lets the app run for a moment now and then (Check.swift): done once what's new has notified
+  if (isIOS) Object.assign(window, { panbehCheck: async () => {
+    if (!loadPrefs().notify) return true;
+    await syncNow();
+    await Promise.all(deciding);
+    await nativeNotified(); // asked in order, so the notifications sent before it have reached iOS
+    return true;
+  } });
   // a deleted message comes out of the notification (Android keeps several per chat; a browser one shows only the newest)
   const onRedaction = (ev: MatrixEvent, room: Room) => {
     const id = ev.getAssociatedId();

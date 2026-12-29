@@ -28,12 +28,20 @@ TestFlight, that the Apple account has the app, plus crash reports if the user s
 
 ## Notifications and calls
 
-iOS stops an app soon after it goes to the background, and only a push could wake it. Without one, messages and calls
-arrive only while the app is open and for a short time after; the rest comes in when it's opened again. A call that has
-started goes on in the background (the `audio` background mode).
+iOS stops an app soon after it goes to the background, and only a push could wake it at once. Without one, messages and
+calls arrive as they're sent only while the app is open and for a short time after. A call that has started goes on in the
+background (the `audio` background mode).
 
-The page is told to connect again when the app comes back or the network changes (`window.panbehKick`): connections that
-died while it slept give no sign of it. If iOS ended the process that holds the page's databases, the page is loaded anew
+After that, new messages are looked for whenever iOS lets the app run for a moment (`Check.swift`, the `fetch` background
+mode): the page syncs once and notifies as usual. iOS alone decides when: ten minutes apart at the earliest, often much
+longer, less for an app that's seldom used, and never after the app was swiped away in the app switcher or with
+Background App Refresh turned off. It's no use for calls. The app's defaults keep when it last ran (`checks`). The
+simulator never runs it.
+
+The page's requests to its server go through the app (`Http.swift`, `phoneFetch` in `src/native.ts`), not WebKit: connections
+that died while the app slept give no sign of it, and WebKit kept using a dead one for half a minute, whatever the page did.
+When the app comes back or the network changes, the page is told to connect again (`window.panbehKick`) and new connections
+are made. A server without https, or one iOS refuses an app's own connection to, still goes through WebKit. If iOS ended the process that holds the page's databases, the page is loaded anew
 (`src/storageLost.ts`).
 
 ## Sharing into Panbeh
@@ -99,7 +107,7 @@ device on the same Wi-Fi or a cable. It tries every hour and shows a notificatio
 
 ## Different from Android
 
-- Not here: messages in the background, the system's call screen (CallKit),
+- Not here: messages the moment they come while the app is closed, the system's call screen (CallKit),
   `matrix.to` links opening in the app, blocking screenshots, avatars in notifications.
 - Back is a swipe from the edge the back arrow is on: right in Persian, left in English.
 - Voice typing uses the WebAssembly engine, as on the web (see DESKTOP.md). It's GPL-3.0-or-later, whose terms and the App Store's

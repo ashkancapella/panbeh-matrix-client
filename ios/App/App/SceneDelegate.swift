@@ -11,7 +11,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
         guard let scene = scene as? UIWindowScene else { return }
         let w = UIWindow(windowScene: scene)
-        w.rootViewController = RootController()
+        w.rootViewController = Check.takeMade() ?? RootController()
         w.makeKeyAndVisible()
         window = w
         SceneDelegateProxy.shared.scene(scene, willConnectTo: session, options: options)
@@ -49,6 +49,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     /// The seconds iOS allows after leaving: a send finishes, and a message that comes right then still notifies.
     func sceneDidEnterBackground(_ scene: UIScene) {
         Backup.exclude()
+        Check.schedule()
         left = Date()
         guard grace == .invalid else { return }
         grace = UIApplication.shared.beginBackgroundTask(withName: "sync") { [weak self] in self?.endGrace() }

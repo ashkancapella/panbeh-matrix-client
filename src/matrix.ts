@@ -289,6 +289,18 @@ function kick(newNetwork = false) {
   setTimeout(() => client.retryImmediately()); // after the SDK has scheduled its reconnect
 }
 
+/** iOS woke the app for a moment (Check.swift): asks for what's new, on a new connection. Resolves once it's in, and saved for
+ *  the next time, which may start from nothing. */
+export async function syncNow() {
+  await whenSynced();
+  await new Promise<void>((resolve) => {
+    const on = (state: SyncState) => { if (state === SyncState.Syncing) { client.off(ClientEvent.Sync, on); resolve(); } };
+    client.on(ClientEvent.Sync, on);
+    kick(true);
+  });
+  await client.store.save(true).catch(() => {});
+}
+
 /** The invisible background page only notifies: no presence or typing traffic. Receipts stay (they clear notifications). */
 function headlessFilter(userId: string) {
   const f = new Filter(userId);

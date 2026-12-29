@@ -326,6 +326,7 @@ function headless() {
   start(s).then(() => { startNotifications(); startSearchIndex(); startVoiceTextCleanup(); startCalls(); onCallAction((a) => void onNativeCall(a)); }, (e) => console.error("headless start failed", e));
 }
 
+if (isIOS && !savedSession()) Object.assign(window, { panbehCheck: async () => true }); // signed out: nothing to look for (notify.ts)
 if (isHeadless) headless();
 else {
   if (!langChosen) skipNotes(); // a new install: nothing new to it

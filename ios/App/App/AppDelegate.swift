@@ -8,6 +8,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         // before launch ends, or the tap that started the app is lost
         UNUserNotificationCenter.current().delegate = Notifier.shared
         Notifier.shared.registerCategories()
+        Check.register()
         Backup.exclude()
         // copies of picked and shared files from earlier runs
         try? FileManager.default.removeItem(at: Files.scratch)
