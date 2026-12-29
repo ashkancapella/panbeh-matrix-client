@@ -53,6 +53,11 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
 
     func cancelCall(_ roomId: String) { center.removeDeliveredNotifications(withIdentifiers: ["call:" + roomId]) }
     func cancelAll() { center.removeAllDeliveredNotifications() }
+    func messages(_ done: @escaping ([[String: String]]) -> Void) {
+        center.getDeliveredNotifications { all in
+            done(all.map(\.request.content).filter { $0.categoryIdentifier == "message" }.map { ["roomId": $0.threadIdentifier, "eventId": $0.userInfo["eventId"] as? String ?? ""] })
+        }
+    }
     /// A chat's messages: all of them, one event, or those sent up to a time.
     func remove(roomId: String, where match: @escaping ([AnyHashable: Any]) -> Bool = { _ in true }) {
         center.getDeliveredNotifications { [center] all in

@@ -7,7 +7,7 @@ import { ClientEvent, RoomStateEvent, createClient, UNSTABLE_MSC4140_DELAYED_EVE
 import { AllDevicesIsolationMode, CryptoEvent, DecryptionFailureCode, decodeRecoveryKey, deriveRecoveryKeyFromPassphrase, OnlySignedDevicesIsolationMode } from "matrix-js-sdk/lib/crypto-api/index.js";
 import { decryptAttachment, encryptAttachment, type IEncryptedFile } from "matrix-encrypt-attachment";
 import { blurhashEncode, cleanCode, cleanRecoveryKey, endpointOf, fitSize, fmtSpan, freeCode, handOver, hasGif, isGif, normalizeServer, num, orderPacks, PACK_CAP, packImages, padToRatio, peekJson, roomName, settledAlbums, syncStatusOf, tintOf, withGif, withoutGif, withSticker, withoutSticker, type Gif, type StickerRef, type PackContent, type PackImage, type SyncStatus, type Tint, type Usage, isScheduledType } from "./logic.ts";
-import { isHeadless, isIOS, isNative, nativeCancelAll, nativeLog, nativeSyncState, onKick, openAuth, setBackgroundService } from "./native.ts";
+import { isHeadless, isIOS, isNative, nativeCancelAll, nativeLog, nativeSyncState, byPhone, onKick, openAuth, phoneFetch, phoneReset, setBackgroundService } from "./native.ts";
 import { isDesktop, isWindowVisible, onWindowVisibility, openExternal } from "./desktop.ts";
 import { confirmDialog } from "./ui/dialog.tsx";
 import { CACHE_MAX_FILE, cacheClear, cacheGet, cacheHas, cachePut } from "./mediaCache.ts";
@@ -76,6 +76,9 @@ export const isOAuth = () => !!savedSession()?.oauthClientId;
 /** Pending incremental /sync requests → when they started. The server answers a long-poll within ~30s. */
 const syncs = new Map<(e: Error) => void, number>();
 const STALL_MS = 50_000;
+/** What a server answers at once: longer than this, and the connection is taken for dead (iOS). */
+const SLOW_MS = 6000;
+let kickedAt = 0;
 /** Per-endpoint requests and bytes this minute, logged with developer options on (adb logcat on Android). */
 const net = new Map<string, { n: number; bytes: number; decoded: boolean }>();
 // loadPrefs lives in Settings.tsx, which imports this module
@@ -118,26 +121,38 @@ const netFetch: typeof fetch = (input, init) => {
     // while the sync cache loads, from the device (historyCache.ts cachedEvent)
     return eventFetch(roomId, id, url, input, init, firstSyncDone);
   }
-  if (/\/_matrix\/client\/versions$/.test(url)) return versionsFetch(url, input, init);
+  if (/\/_matrix\/client\/versions$/.test(url)) return savedFirst("panbeh.versions:" + url, url, input, init);
+  if (!isHeadless && current && (init?.method ?? "GET") === "GET") {
+    if (/\/pushrules\/$/.test(url)) return savedFirst(rulesKey(current.userId), url, input, init);
+    const filter = url.match(/\/filter\/([^/?]+)$/); // the id is part of the key: a new filter is asked for
+    if (filter) return savedFirst(`${filterKey(current.userId)}:${filter[1]}`, url, input, init);
+  }
   if (/\/sync\?.*since=/.test(url)) return peekJson(plainFetch(url, input, init), (b: Parameters<typeof askTargets>[2]) => askTargets(url, init, b));
   return plainFetch(url, input, init);
 };
 
-/** The server's versions, as it last said: the SDK asks before it loads the sync cache, and a slow network held the
- *  whole start up (chats couldn't open) for an answer that hardly ever changes. The real one is asked for meanwhile. */
-const versionsFetch = (url: string, input: RequestInfo | URL, init?: RequestInit) => {
-  const key = "panbeh.versions:" + url;
-  const fresh = plainFetch(url, input, init).then(async (res) => {
-    if (res.ok) try { localStorage.setItem(key, await res.clone().text()); } catch { /* full or blocked: asked again next time */ }
-    return res;
-  });
+/** What the server last said to a question whose answer hardly ever changes: the SDK asks these before it loads the sync
+ *  cache or sends the first sync, and a slow network held the whole start up for them. The real one is asked for meanwhile.
+ *  - versions
+ *  - the push rules: a change since then comes with the sync, or is in its cache already
+ *  - the sync filter: one that was made never changes */
+const savedFirst = (key: string, url: string, input: RequestInfo | URL, init?: RequestInit) => {
   let saved: string | null = null;
   try { saved = localStorage.getItem(key); } catch { /* blocked */ }
+  // back in the app: straight to the sync, on a new connection. If the server can't be reached the sync says so
+  if (saved && firstSyncDone && Date.now() < skipPoke && key.startsWith("panbeh.versions:")) { skipPoke = 0; return Promise.resolve(savedAnswer(saved)); }
+  const fresh = plainFetch(url, input, init).then(async (res) => {
+    try { if (res.ok) localStorage.setItem(key, await res.clone().text()); else if (res.status === 404) localStorage.removeItem(key); } catch { /* full or blocked: asked again next time */ }
+    return res;
+  });
   // past the first sync it's the SDK's keepalive asking whether the server is back: only the server can say
   if (!saved || firstSyncDone) return fresh;
   fresh.catch(() => {}); // offline: the saved answer stands
-  return Promise.resolve(new Response(saved, { status: 200, headers: { "content-type": "application/json" } }));
+  return Promise.resolve(savedAnswer(saved));
 };
+const savedAnswer = (text: string) => new Response(text, { status: 200, headers: { "content-type": "application/json" } });
+let skipPoke = 0; // until when: kick()
+const rulesKey = (userId: string) => `panbeh.pushrules:${userId}`, filterKey = (userId: string) => `panbeh.filter:${userId}`;
 
 /** An event by id: from the device first unless `net`, else the server, whose answer is kept for next time. */
 const eventFetch = (roomId: string, id: string, url: string, input: RequestInfo | URL, init: RequestInit | undefined, net: boolean) =>
@@ -173,7 +188,7 @@ function askTargets(syncUrl: string, init: RequestInit | undefined, body: { room
     }
   }
 }
-/** iOS, back in the app: connections may have died meanwhile without WebKit knowing, and it sends the next requests on them.
+/** iOS, back in the app, with a server the page itself talks to (byPhone): connections may have died meanwhile without WebKit knowing, and it sends the next requests on them.
  *  So each gets a small one: with no answer soon it's aborted, which closes the connection, and what waits goes out on a new
  *  one. Six to a server; those with a token (and the preflight before each) don't share all of theirs with the rest. */
 let swept = 0;
@@ -187,12 +202,28 @@ const sweep = () => {
   setTimeout(() => stop.abort(), 1500);
 };
 
+// the SDK renews OAuth tokens with the page's own fetch, on a connection that may be just as dead: nothing loads until it has
+if (isIOS) {
+  const web = globalThis.fetch;
+  globalThis.fetch = (input, init) => init?.body instanceof URLSearchParams && byPhone(String(input), init.body) ? phoneFetch(String(input), init) : web(input, init);
+}
+
+const uploading = new WeakMap<Blob, (loaded: number, total: number) => void>(); // uploadContent's progress
 const plainFetch = (url: string, input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-  const sync = /\/sync\?.*since=/.test(url), past = isIOS && /\/rooms\/[^/]+\/(messages|context)\b/.test(url); // a chat's history sleeps with the app too
+  const phone = byPhone(url, init?.body), sync = /\/sync\?.*since=/.test(url);
+  const past = isIOS && !phone && /\/rooms\/[^/]+\/(messages|context)\b/.test(url); // a chat's history sleeps with the app too
   const stop = isIOS && (sync || past) ? new AbortController() : null, theirs = init?.signal; // so that kick() closes its connection
   if (stop && theirs) { if (theirs.aborted) stop.abort(theirs.reason); else theirs.addEventListener("abort", () => stop.abort(theirs.reason), { once: true, signal: stop.signal }); }
-  const res = fetch(input, stop ? { ...init, signal: stop.signal } : init);
+  const opts = stop ? { ...init, signal: stop.signal } : init;
+  // the initial sync may rightly take minutes to begin
+  const res = phone ? phoneFetch(url, opts, init?.body instanceof Blob ? uploading.get(init.body) : undefined, /\/sync\?/.test(url) && !sync ? 900 : undefined) : fetch(input, opts);
   if (devOn()) res.then((r) => count(url, r), () => {});
+  // iOS, a network that broke without a word (a VPN): a read receipt or a message waited on it until the sync was found stuck
+  if (phone && /\/rooms\/[^/]+\/(receipt|read_markers|send)\b/.test(url)) {
+    const late = () => { const wait = kickedAt + 15_000 - Date.now(); if (wait > 0) t = setTimeout(late, wait); else kick(true); }; // not over and over
+    let t = setTimeout(late, SLOW_MS);
+    res.catch(() => {}).finally(() => clearTimeout(t));
+  }
   if (!sync && !past) return res; // the initial sync may rightly take minutes
   return new Promise((resolve, reject) => {
     const fail = (e: Error) => { reject(e); stop?.abort(e); };
@@ -246,12 +277,15 @@ if (!isHeadless) {
 /** Native nudge (network back, watchdog, interval alarm): reconnect now rather than when the frozen timers get to it.
  *  newNetwork: a pending /sync went out on the old network and will never answer, however young it is. */
 function kick(newNetwork = false) {
-  if (isIOS && newNetwork) sweep();
-  if (client.retryImmediately()) return; // was waiting to retry
   const stalled = [...syncs].filter(([, t]) => newNetwork || Date.now() - t > STALL_MS);
-  if (!stalled.length) return;
+  const phone = byPhone(client.baseUrl) && (newNetwork || stalled.length > 0);
+  if (phone) skipPoke = (kickedAt = Date.now()) + 10_000;
+  else if (isIOS && newNetwork) sweep();
+  const waiting = client.retryImmediately(); // was waiting to retry
   // ponytail: Android's dead request isn't aborted, only abandoned; its socket is gone anyway
-  for (const [reject] of stalled) reject(new TypeError("stalled /sync"));
+  if (!waiting) for (const [reject] of stalled) reject(new TypeError("stalled /sync"));
+  if (phone) phoneReset(); // after the sync was given up, or it would be asked again too
+  if (waiting || !stalled.length) return;
   setTimeout(() => client.retryImmediately()); // after the SDK has scheduled its reconnect
 }
 
@@ -515,11 +549,13 @@ function restartOnce() {
   }, Math.max(0, last + 60_000 - Date.now()));
 }
 
+const dropSaved = (userId: string) => { for (const k of Object.keys(localStorage)) if (k === rulesKey(userId) || k.startsWith(filterKey(userId) + ":")) localStorage.removeItem(k); };
 export async function logout() {
   // drop only this account, first, so a hang below can't leave a dead session behind
   const left = sessions().filter((x) => x.userId !== current?.userId);
   if (current) localStorage.removeItem(`panbeh.drafts:${current.userId}`);
   if (current) localStorage.removeItem(`panbeh.profile:${current.userId}`);
+  if (current) dropSaved(current.userId);
   if (current) localStorage.removeItem(`panbeh.outbox:${current.userId}`); // sendQueue.ts
   if (current) clearSnapshot(current.userId);
   if (current) indexedDB.deleteDatabase(`panbeh-search:${current.userId}`); // searchIndex.ts's local message index
@@ -559,6 +595,7 @@ export async function logoutAll() {
     for (const n of [`matrix-js-sdk:${db.sync}`, `${db.crypto}::matrix-sdk-crypto`, `${db.crypto}::matrix-sdk-crypto-meta`, `panbeh-search:${s.userId}`, `panbeh-voicetext:${s.userId}`, historyName(s.userId), chatCacheName(s.userId)]) indexedDB.deleteDatabase(n);
     localStorage.removeItem(`panbeh.drafts:${s.userId}`);
     localStorage.removeItem(`panbeh.profile:${s.userId}`);
+    dropSaved(s.userId);
     localStorage.removeItem(`panbeh.outbox:${s.userId}`);
     localStorage.removeItem(`panbeh.voiceTextRooms:${s.userId}`);
     localStorage.removeItem(notifiedKey(s.userId));
@@ -636,7 +673,14 @@ const mediaCache = new Map<string, Promise<string>>();
 
 /** Downloads with byte progress. Plain fetch (the SDK's request can't report progress); null if the token was refused. */
 async function fetchProgress(url: URL, onProgress: (loaded: number, total: number) => void, size?: number, signal?: AbortSignal): Promise<ArrayBuffer | null> {
-  const res = await fetch(url, { headers: { Authorization: `Bearer ${client.getAccessToken()}` }, signal });
+  const headers = { Authorization: `Bearer ${client.getAccessToken()}` };
+  if (byPhone(url.href)) {
+    const res = await phoneFetch(url.href, { headers, signal }, (loaded, total) => onProgress(loaded, total > 0 ? total : size || 0));
+    if (res.status === 401) return null;
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.arrayBuffer();
+  }
+  const res = await fetch(url, { headers, signal });
   if (res.status === 401) return null; // expired OAuth token: the SDK path refreshes it
   if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
   const total = +(res.headers.get("content-length") ?? 0) || size || 0;
@@ -742,6 +786,16 @@ export async function isCached(c: FileContent, thumb?: { w: number; h: number })
 /** sendAt: uploaded now, sent then (scheduleMessage). */
 type SendOpts = { onProgress?: (loaded: number, total: number) => void; abort?: AbortController; caption?: string; onUploaded?: () => void; asFile?: boolean; sendAt?: number };
 
+/** The SDK's upload. On iOS it goes the way of the other requests: the SDK's own went out on a dead connection right after
+ *  coming back to the app (a photo just shared into it), and gave up after 30 s. */
+async function uploadContent(data: Blob, o: { type?: string; name?: string; includeFilename?: boolean; progressHandler?: (p: { loaded: number; total: number }) => void; abortController?: AbortController } = {}): Promise<{ content_uri: string }> {
+  if (!byPhone(client.baseUrl)) return client.uploadContent(data, o);
+  const name = o.includeFilename === false ? undefined : o.name ?? (data as File).name;
+  if (o.progressHandler) uploading.set(data, (loaded, total) => o.progressHandler!({ loaded, total }));
+  return client.http.authedRequest(Method.Post, "/upload", name ? { filename: name } : {}, data, {
+    prefix: "/_matrix/media/v3", headers: { "Content-Type": (o.type ?? data.type) || "application/octet-stream" }, abortSignal: o.abortController?.signal });
+}
+
 /** `extra` is merged over the generated content (voice messages set msgtype, duration, waveform). A caption goes in body (MSC2530), the name in filename. */
 export async function sendFile(room: Room, file: File, threadId: string | null, replyTo?: MatrixEvent, extra?: Record<string, unknown>, opts: SendOpts = {}) {
   const { onProgress, abort, caption, asFile } = opts;
@@ -760,9 +814,9 @@ export async function sendFile(room: Room, file: File, threadId: string | null, 
   } else if (msgtype === "m.image") Object.assign(info, await imageInfo(file));
   // encrypted rooms: the file goes up encrypted and the event carries its key (`file`); otherwise a plain `url`
   const put = async (data: Blob, type: string, o: typeof up) => {
-    if (!encrypted) return { url: (await client.uploadContent(data, { type, ...o })).content_uri };
+    if (!encrypted) return { url: (await uploadContent(data, { type, ...o })).content_uri };
     const { data: enc, info: fileInfo } = await encryptAttachment(await data.arrayBuffer());
-    const { content_uri } = await client.uploadContent(new Blob([enc]), { type: "application/octet-stream", includeFilename: false, ...o });
+    const { content_uri } = await uploadContent(new Blob([enc]), { type: "application/octet-stream", includeFilename: false, ...o });
     return { file: { ...fileInfo, url: content_uri, mimetype: type } };
   };
   if (msgtype === "m.video") { // size, duration and a poster frame, so bubbles (ours and other clients') are right before any download
@@ -1027,7 +1081,7 @@ export async function allowCalls(roomId: string) {
   await client.sendStateEvent(roomId, EventType.RoomPowerLevels, { ...pl, events: { ...pl.events, [EventType.GroupCallMemberPrefix]: 0 } } as never);
 }
 
-const uploadAvatar = async (file: File) => (await client.uploadContent(file)).content_uri;
+const uploadAvatar = async (file: File) => (await uploadContent(file)).content_uri;
 
 /** Returns the new mxc. */
 export async function setMyAvatar(file: File) {
@@ -1263,7 +1317,7 @@ export async function prepEmote(file: File, use: Usage): Promise<{ data: Blob; w
   return { data, w, h, name: file.name };
 }
 export async function upPrepped({ data, w, h, name }: Awaited<ReturnType<typeof prepEmote>>): Promise<PackImage> {
-  const { content_uri } = await client.uploadContent(data, { type: data.type, name });
+  const { content_uri } = await uploadContent(data, { type: data.type, name });
   return { url: content_uri, body: name, info: { mimetype: data.type, size: data.size, w, h } };
 }
 

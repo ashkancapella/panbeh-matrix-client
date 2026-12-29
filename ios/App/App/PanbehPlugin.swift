@@ -12,8 +12,8 @@ public class PanbehPlugin: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPrese
     public let identifier = "PanbehPlugin"
     public let jsName = "Panbeh"
     public let pluginMethods: [CAPPluginMethod] = [
-        "showNotification", "cancel", "unnotify", "readUpTo", "cancelAll", "openNotifySettings", "requestNotifyPermission", "status",
-        "startService", "stopService", "syncState", "log",
+        "showNotification", "notifications", "cancel", "unnotify", "readUpTo", "cancelAll", "openNotifySettings", "requestNotifyPermission", "status",
+        "startService", "stopService", "syncState", "log", "httpSend", "httpBody", "httpCancel", "httpReset",
         "takeLaunchRoom", "takeLaunchLink", "takeLaunchCall", "takeLaunchShare",
         "showCall", "cancelCall", "callActive", "setSpeaker", "audioRoutes", "setAudioRoute", "setPip", "holdIme", "slideIme", "ownSelMenu", "keepScreenOn",
         "saveOpen", "saveChunk", "saveClose", "saveAbort", "shareOpen", "shareClose", "openFile",
@@ -28,6 +28,7 @@ public class PanbehPlugin: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPrese
     private var auth: ASWebAuthenticationSession?
     private var callRoom = ""
     let files = Files()
+    let http = Http()
 
     override public func load() {
         network.pathUpdateHandler = { [weak self] p in
@@ -108,6 +109,11 @@ public class PanbehPlugin: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPrese
         let ts = call.getDouble("ts") ?? 0
         Notifier.shared.remove(roomId: call.getString("roomId", "")) { ($0["ts"] as? Double ?? .infinity) <= ts }
         call.resolve()
+    }
+
+    /// Resolves { list: [{ roomId, eventId }] }: the messages still in Notification Center.
+    @objc func notifications(_ call: CAPPluginCall) {
+        Notifier.shared.messages { call.resolve(["list": $0]) }
     }
 
     @objc func cancelAll(_ call: CAPPluginCall) {

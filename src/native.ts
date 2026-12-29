@@ -29,6 +29,12 @@ interface PanbehPlugin {
   startService(p?: { interval?: number }): Promise<void>;
   syncState(p: { state: string }): Promise<void>;
   log(p: { msg: string }): Promise<void>;
+  // iOS only (Http.swift)
+  httpSend(p: { id: string; url: string; method: string; headers: Record<string, string>; body?: string; file?: string; progress: boolean; timeout?: number }): Promise<{ status: number; headers: Record<string, string>; text?: string; uri?: string; more?: boolean }>;
+  httpBody(p: { id: string }): Promise<{ text?: string; uri?: string }>;
+  notifications(): Promise<{ list: { roomId: string; eventId: string }[] }>;
+  httpCancel(p: { id: string }): Promise<void>;
+  httpReset(): Promise<void>;
   stopService(): Promise<void>;
   status(): Promise<Status>;
   requestNotifyPermission(): Promise<{ permission: Status["permission"] }>;
@@ -87,6 +93,7 @@ interface PanbehPlugin {
   addListener(e: "ime", f: (d: ImeRise) => void): Promise<PluginListenerHandle>;
   addListener(e: "imeImage", f: (d: Pick<Shared, "files">) => void): Promise<PluginListenerHandle>;
   addListener(e: "audioRoutes", f: (d: Routes) => void): Promise<PluginListenerHandle>;
+  addListener(e: "httpProgress", f: (d: { id: string; loaded: number; total: number }) => void): Promise<PluginListenerHandle>;
   addListener(e: "back", f: () => void): Promise<PluginListenerHandle>; // iOS only
   addListener(e: "updateProgress", f: (d: { percent: number }) => void): Promise<PluginListenerHandle>;
 }
@@ -146,6 +153,8 @@ export function nativeReadUpTo(roomId: string, ts: number) {
 }
 /** Android's notification settings for the app (each channel's sound and vibration). */
 export const openNotifySettings = () => plugin.openNotifySettings();
+/** iOS: the messages still in Notification Center. */
+export const nativeNotified = () => plugin.notifications().then((r) => r.list, () => []);
 export const nativeCancelAll = () => { if (!headless) plugin.cancelAll().catch(() => {}); };
 export const nativeStatus = () => plugin.status();
 export const requestNotifyPermission = () => plugin.requestNotifyPermission().then((r) => r.permission);
@@ -171,6 +180,57 @@ export function nativeLog(msg: string) {
 export function onKick(f: (newNetwork: boolean) => void) {
   if (isNative) (window as unknown as { panbehKick?: (n?: boolean) => void }).panbehKick = (n) => f(!!n);
 }
+
+// ---------- iOS: requests to the server, from the app itself ----------
+// Not from WebKit, which goes on using a connection that died while the app slept (Http.swift)
+
+type OnProgress = (loaded: number, total: number) => void;
+let phoneId = 0, webOnly = false;
+const phoneProgress = new Map<string, OnProgress>();
+if (isIOS) void plugin.addListener("httpProgress", (d) => phoneProgress.get(d.id)?.(d.loaded, d.total));
+/** Whether phoneFetch takes this one. A plain http:// server (one's own network) stays with the page. */
+export const byPhone = (url: string, body?: BodyInit | null) => isIOS && !webOnly && url.startsWith("https://")
+  && (body == null || typeof body === "string" || body instanceof URLSearchParams || body instanceof Blob);
+
+/** fetch() for the server's API. timeout: seconds without a byte coming in. */
+export async function phoneFetch(url: string, init: RequestInit = {}, onProgress?: OnProgress, timeout?: number): Promise<Response> {
+  const { signal, body } = init, id = `h${++phoneId}`;
+  signal?.throwIfAborted();
+  const headers = Object.fromEntries(new Headers(init.headers));
+  headers["user-agent"] ??= navigator.userAgent; // as the page's own requests
+  if (body instanceof URLSearchParams) headers["content-type"] ??= "application/x-www-form-urlencoded;charset=UTF-8";
+  let file: string | undefined;
+  if (body instanceof Blob) {
+    file = (await plugin.shareOpen({ name: "upload", mime: "" })).id;
+    try { await pumpBlob(file, body, signal ?? undefined); } catch (e) { plugin.saveAbort({ id: file }).catch(() => {}); throw e; }
+  }
+  let stop!: () => void;
+  const stopped = new Promise<never>((_, reject) => { stop = () => { plugin.httpCancel({ id }).catch(() => {}); reject(signal!.reason); }; });
+  signal?.addEventListener("abort", stop, { once: true });
+  if (onProgress) phoneProgress.set(id, onProgress);
+  type Body = { text?: string; uri?: string };
+  const read = async (r: Body) => r.uri ? (await fetch(Capacitor.convertFileSrc(r.uri))).blob() : r.text ?? "";
+  let more: Promise<unknown> | undefined;
+  const done = () => { signal?.removeEventListener("abort", stop); phoneProgress.delete(id); };
+  try {
+    const r = await Promise.race([stopped, plugin.httpSend({ id, url, method: init.method ?? "GET", headers, progress: !!onProgress, timeout, file,
+      body: body == null || body instanceof Blob ? undefined : String(body) })]);
+    const res = { status: r.status, headers: r.headers };
+    if (!r.more) return new Response([204, 205, 304].includes(r.status) ? null : await read(r), res);
+    // only the headers yet, as fetch does it: a big answer on a slow link isn't up against the SDK's timer for getting one at all
+    const rest = Promise.race([stopped, plugin.httpBody({ id })]).then(read).then((b) => new Blob([b]).arrayBuffer());
+    more = rest.finally(done).catch(() => {});
+    return new Response(new ReadableStream({ async pull(c) { try { c.enqueue(new Uint8Array(await rest)); c.close(); } catch (e) { c.error(signal?.aborted ? signal.reason : new TypeError((e as Error).message)); } } }), res);
+  } catch (e) {
+    if (signal?.aborted) throw signal.reason;
+    const code = Number((e as { code?: string }).code);
+    // iOS is stricter with an app's own connections than with a page's: an old server may only be reachable from the page
+    if (code === -1022 || (code <= -1200 && code >= -1206)) { const r = await fetch(url, init); webOnly = true; return r; }
+    throw new TypeError((e as Error).message || "Load failed"); // as fetch does
+  } finally { if (!more) done(); }
+}
+/** Lets go of the connections open now: what waits on them is asked again on new ones. */
+export const phoneReset = () => { plugin.httpReset().catch(() => {}); };
 
 /** Notification taps: the room it was for, now (cold start) and later. Returns an unsubscribe. */
 export function onOpenRoom(open: (roomId: string) => void) {
@@ -327,7 +387,9 @@ export async function writeSave(t: SaveTarget, url: string, signal?: AbortSignal
 
 /** The file behind a blob/object URL into an opened native stream, in chunks. */
 async function pump(id: string, url: string, signal?: AbortSignal) {
-  const b = await (await fetch(url)).blob();
+  await pumpBlob(id, await (await fetch(url)).blob(), signal);
+}
+async function pumpBlob(id: string, b: Blob, signal?: AbortSignal) {
   for (let i = 0; i < b.size; i += CHUNK) {
     signal?.throwIfAborted();
     const d = await blobToDataUrl(b.slice(i, i + CHUNK));
