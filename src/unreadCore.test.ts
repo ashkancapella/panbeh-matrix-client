@@ -48,7 +48,7 @@ test("unread: an encrypted chat's counts come down to what's after my read point
   assert.equal(room.getRoomUnreadNotificationCount(Total), 0);
 });
 
-test("unread: a message of mine is a read point; a read point that isn't loaded, or a chat that isn't encrypted, stays as it is", async () => {
+test("unread: a message of mine is a read point; with a read point that isn't loaded it stays as it is; a chat that isn't encrypted comes down before the server says so", async () => {
   const mine = await chat(true, [...five(), msg("$6", ME, "mine"), msg("$7", ANN, "seven")]);
   mine.addEphemeralEvents([receipt("$1")]);
   mine.setUnreadNotificationCount(Total, 6);
@@ -64,9 +64,9 @@ test("unread: a message of mine is a read point; a read point that isn't loaded,
 
   const plain = await chat(false, five());
   plain.addEphemeralEvents([receipt("$4")]);
-  plain.setUnreadNotificationCount(Total, 4); // the server's: right there
+  plain.setUnreadNotificationCount(Total, 5); // the server's, from before my receipt got there
   recountUnread(plain, ME, actions);
-  assert.equal(plain.getRoomUnreadNotificationCount(Total), 4);
+  assert.equal(plain.getRoomUnreadNotificationCount(Total), 1);
 });
 
 test("unread: only my own read receipts start a recount", () => {

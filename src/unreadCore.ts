@@ -1,4 +1,4 @@
-// An encrypted chat's unread count, put right from what's loaded (chats.ts startUnreadRecount). Only SDK types here, so
+// A chat's unread count, put right from what's loaded (chats.ts startUnreadRecount). Only SDK types here, so
 // `node --test` can run it against real SDK rooms (sdk.test.ts).
 //
 // In an encrypted chat the server can't read the messages, so the SDK counts unread itself: one for each message from
@@ -23,10 +23,11 @@ export function loadedUnread(room: Room, me: string, counts: (e: MatrixEvent) =>
 export const isMyReceipt = (ev: MatrixEvent, me: string) =>
   Object.values(ev.getContent() ?? {}).some((r) => [ReceiptType.Read, ReceiptType.ReadPrivate].some((t) => (r as Record<string, Record<string, unknown> | undefined> | undefined)?.[t]?.[me]));
 
-/** An encrypted chat's counts (total and mentions) brought down to what's left after my read point, counted from what's loaded.
- *  Never up: a count from the loaded messages can miss ones the SDK knows of. actions: the push rules' verdict on an event. */
+/** A chat's counts (total and mentions) brought down to what's left after my read point, counted from what's loaded.
+ *  Never up: a count from the loaded messages can miss ones the SDK knows of. actions: the push rules' verdict on an event.
+ *  In a chat that isn't encrypted the server's next count takes its place (right, and with the thread replies some servers
+ *  put in it); but that only comes once my receipt got there, and on a bad connection what was read stayed counted until then. */
 export function recountUnread(room: Room, me: string, actions: (e: MatrixEvent) => Actions | null | undefined) {
-  if (!room.hasEncryptionStateEvent()) return; // the server's count stands there, and is right
   const by = { [NotificationCountType.Total]: (e: MatrixEvent) => !!actions(e)?.notify, [NotificationCountType.Highlight]: (e: MatrixEvent) => !!actions(e)?.tweaks?.highlight };
   for (const type of [NotificationCountType.Total, NotificationCountType.Highlight]) {
     const now = room.getRoomUnreadNotificationCount(type);

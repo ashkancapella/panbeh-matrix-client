@@ -168,11 +168,12 @@ export async function leaveAndForget(room: Room) {
   if (location.hash.slice(1) === room.roomId) location.hash = "";
 }
 
-/** Encrypted chats: their counts put right on each receipt of mine, from this device or another, as it comes (unreadCore.ts).
+/** Chats' counts put right on each receipt of mine, from this device or another, as it comes (unreadCore.ts).
  *  Before the client starts, so the first sync's receipts are caught too. */
 export function startUnreadRecount() {
   client.on(RoomEvent.Receipt, (ev, room) => {
     const me = client.getUserId();
-    if (me && isMyReceipt(ev, me)) recountUnread(room, me, (e) => client.getPushActionsForEvent(e));
+    // a server without threaded counts puts thread replies in the chat's own, which the messages here can't tell
+    if (me && isMyReceipt(ev, me) && (room.hasEncryptionStateEvent() || !unreadThreads(room).length)) recountUnread(room, me, (e) => client.getPushActionsForEvent(e));
   });
 }

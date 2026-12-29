@@ -77,7 +77,7 @@ function sendSeen() {
     if (room.getMyMembership() !== "join") continue;
     const evs = room.getLiveTimeline().getEvents(), at = evs.indexOf(ev);
     if (ev.getSender() !== me() && !room.hasUserReadEvent(me(), id)) {
-      sendRead(client, ev).catch(() => {}); // its echo, at once, brings an encrypted chat's count down (startUnreadRecount)
+      sendRead(client, ev).catch(() => {}); // its echo, at once, brings the chat's count down (startUnreadRecount)
       client.setRoomReadMarkers(roomId, id).catch(() => {});
     }
     if (at >= 0 && !unreadAfterRead(evs, at)) clearLocalUnread(room); // its newest: nothing left to count

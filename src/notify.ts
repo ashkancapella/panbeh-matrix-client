@@ -1,9 +1,9 @@
 import { lang, rtl, t } from "./i18n.ts";
-import { ClientEvent, EventType, MatrixEventEvent, MsgType, PushRuleActionName, PushRuleKind, ReceiptType, RoomEvent, type IRoomTimelineData, type MatrixEvent, type Room } from "matrix-js-sdk";
+import { ClientEvent, EventType, MatrixEventEvent, MsgType, PushRuleActionName, PushRuleKind, ReceiptType, RoomEvent, SyncState, type IRoomTimelineData, type MatrixEvent, type Room } from "matrix-js-sdk";
 import { avatarUrl, client, pastFirstSync } from "./matrix.ts";
 import { isGroupChat, previewText, senderMember, senderName, roomAvatarMxc } from "./ui/common.tsx";
 import { loadPrefs } from "./ui/Settings.tsx";
-import { isHeadless, isIOS, isNative, nativeCancel, nativeNotify, nativeReadUpTo, nativeUnnotify, toDataUrl, type NotifyAction } from "./native.ts";
+import { isHeadless, isIOS, isNative, nativeCancel, nativeNotified, nativeNotify, nativeReadUpTo, nativeUnnotify, toDataUrl, type NotifyAction } from "./native.ts";
 import { led } from "./logic.ts";
 import { markRead, readByMe, unreadCount } from "./chats.ts";
 import { isAttentive, showWindow } from "./desktop.ts";
@@ -113,6 +113,16 @@ export function startNotifications() {
       if (e && readByMe(room, e)) clear(room.roomId);
     }
   };
+  // iOS: read on another device while the app was closed. Its receipt is in what the app starts from, or came before we listened
+  const tidy = async () => {
+    for (const { roomId, eventId } of await nativeNotified()) {
+      if (!eventId) continue; // a missed call
+      const room = client.getRoom(roomId), ev = room?.findEventById(eventId);
+      if (room && (ev ? readByMe(room, ev) : unreadCount(room) === 0)) nativeUnnotify(roomId, eventId);
+    }
+  };
+  const onLive = (state: SyncState, prev: SyncState | null) => { if (state === SyncState.Syncing && prev !== SyncState.Syncing) void tidy(); };
+  if (isIOS) { client.on(ClientEvent.Sync, onLive); if (client.getSyncState() === SyncState.Syncing) void tidy(); }
   // a deleted message comes out of the notification (Android keeps several per chat; a browser one shows only the newest)
   const onRedaction = (ev: MatrixEvent, room: Room) => {
     const id = ev.getAssociatedId();
@@ -131,7 +141,7 @@ export function startNotifications() {
   addEventListener("hashchange", onHash);
   addEventListener("pagehide", onHide);
   return () => {
-    client.off(RoomEvent.Timeline, onTimeline); client.off(ClientEvent.Sync, onSync); client.off(RoomEvent.Receipt, onReceipt); client.off(RoomEvent.Redaction, onRedaction);
+    client.off(RoomEvent.Timeline, onTimeline); client.off(ClientEvent.Sync, onSync); client.off(ClientEvent.Sync, onLive); client.off(RoomEvent.Receipt, onReceipt); client.off(RoomEvent.Redaction, onRedaction);
     removeEventListener("hashchange", onHash); removeEventListener("pagehide", onHide); clearInterval(mutes);
   };
 }

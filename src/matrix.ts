@@ -3,7 +3,7 @@ import { decodeImage, isHeicBlob, viewable } from "./heic.ts";
 import { drawSvg } from "./svg.ts";
 import { SVG_AUTO_MAX, SVG_TYPE, isSvgType, looksSvg, looksSvgBytes } from "./svgCore.ts";
 import { t } from "./i18n.ts";
-import { ClientEvent, RoomStateEvent, createClient, UNSTABLE_MSC4140_DELAYED_EVENTS, Direction, EventTimeline, EventType, Filter, SearchOrderBy, HttpApiEvent, IndexedDBStore, MatrixEvent, Method, OAuth2, Preset, SetPresence, SyncState, Visibility, type ICreateRoomStateEvent, type MatrixClient, type MatrixError, type Room } from "matrix-js-sdk";
+import { ClientEvent, RoomEvent, RoomStateEvent, createClient, UNSTABLE_MSC4140_DELAYED_EVENTS, Direction, EventTimeline, EventType, Filter, SearchOrderBy, HttpApiEvent, IndexedDBStore, MatrixEvent, Method, OAuth2, Preset, SetPresence, SyncState, Visibility, type ICreateRoomStateEvent, type MatrixClient, type MatrixError, type Room } from "matrix-js-sdk";
 import { AllDevicesIsolationMode, CryptoEvent, DecryptionFailureCode, decodeRecoveryKey, deriveRecoveryKeyFromPassphrase, OnlySignedDevicesIsolationMode } from "matrix-js-sdk/lib/crypto-api/index.js";
 import { decryptAttachment, encryptAttachment, type IEncryptedFile } from "matrix-encrypt-attachment";
 import { blurhashEncode, cleanCode, cleanRecoveryKey, endpointOf, fitSize, fmtSpan, freeCode, handOver, hasGif, isGif, normalizeServer, num, orderPacks, PACK_CAP, packImages, padToRatio, peekJson, roomName, settledAlbums, syncStatusOf, tintOf, withGif, withoutGif, withSticker, withoutSticker, type Gif, type StickerRef, type PackContent, type PackImage, type SyncStatus, type Tint, type Usage, isScheduledType } from "./logic.ts";
@@ -349,6 +349,9 @@ export async function start(s: Session) {
   // server says so: one stray 401 (a stale token on some request) wiped a live account and revoked it for good
   c.once(HttpApiEvent.SessionLoggedOut, () => void sessionGone(c).then((gone) => gone ? logout() : restartOnce()));
   c.on(ClientEvent.Room, (r) => { if (r.getMyMembership() === "invite") r.recalculate(); });
+  // the SDK passes a room's events on to the client, but not this one: the chat list waits for it (hooks.ts), and a chat read
+  // elsewhere kept its number on screen until something else redrew the list. (Its type leaves this event out, hence the cast.)
+  c.on(ClientEvent.Room, (r) => c.reEmitter.reEmit(r, [RoomEvent.UnreadNotifications as RoomEvent.Receipt]));
   const e = await crypto;
   if (e) {
     // an older version's login on another device's leftover stores: start again on stores of this device's own
